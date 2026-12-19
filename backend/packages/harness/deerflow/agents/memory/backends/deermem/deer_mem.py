@@ -155,11 +155,8 @@ class DeerMem(MemoryManager):
             load_prompt("staleness_review", prompts_dir=self._config.prompts_dir).format(stale_facts="")
             load_prompt("consolidation", prompts_dir=self._config.prompts_dir).format(consolidation_groups="", max_groups=1)
             load_prompt_messages("memory_update", _dummy_vars, prompts_dir=self._config.prompts_dir)
-        # Pre-compaction snapshots are durable: persist them before the handoff
-        # returns and replay them when a fresh process starts. While memory is
-        # disabled the queue gets no pending store, so startup warm-up neither
-        # extracts nor acknowledges snapshots left for a later enabled start.
-        pending_store = PendingExtractionStore(self._config) if self._config.memory_enabled else None
+        # Disabled managers still need the store to cancel a deleted agent's snapshots.
+        pending_store = PendingExtractionStore(self._config)
         self._queue = MemoryUpdateQueue(self._config, self._updater, pending_store=pending_store)
 
     @classmethod

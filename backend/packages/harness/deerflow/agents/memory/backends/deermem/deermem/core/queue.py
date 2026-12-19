@@ -115,7 +115,8 @@ class MemoryUpdateQueue:
         # (and would be lost on exit). See ``flush_sync`` step (1).
         self._processing_thread: threading.Thread | None = None
         self._reprocess_pending = False
-        self._restore_pending_snapshots()
+        if config.memory_enabled:
+            self._restore_pending_snapshots()
 
     def add(
         self,
@@ -167,7 +168,7 @@ class MemoryUpdateQueue:
         """Add a conversation and start processing immediately in the background."""
         resolved_signals = frozenset(signals) if signals else frozenset()
         snapshot_id = None
-        if self._pending_store is not None:
+        if self._pending_store is not None and self._config.memory_enabled:
             # Persist before enqueueing so a crash after the compacted checkpoint
             # is saved can replay this snapshot on the next start.
             snapshot_id = self._pending_store.persist(
@@ -352,7 +353,11 @@ class MemoryUpdateQueue:
                     continue
                 try:
                     logger.info("Updating memory for thread %s (trace_id=%s)", context.thread_id, context.trace_id)
+                    options = {}
+                    if context.snapshot_id is not None and self._pending_store is not None:
+                        options["snapshot_ref"] = self._pending_store.snapshot_ref(context.snapshot_id, agent_name=context.agent_name, user_id=context.user_id)
                     success = self._updater.update_memory(
+                        **options,
                         messages=context.messages,
                         thread_id=context.thread_id,
                         agent_name=context.agent_name,

@@ -56,6 +56,21 @@ class PendingExtraction:
     timestamp: datetime
 
 
+@dataclass(frozen=True)
+class SnapshotRef:
+    """Read the atomic sidecar without taking the store lock inside the file lock."""
+
+    sidecar: Path
+    snapshot_id: str
+
+    def snapshot_ref(self, snapshot_id: str, *, agent_name: str | None, user_id: str | None) -> SnapshotRef:
+        sidecar, _ = self._sidecar(agent_name, user_id)
+        return SnapshotRef(sidecar, snapshot_id)
+
+    def is_pending(self) -> bool:
+        return any(entry["id"] == self.snapshot_id for entry in PendingExtractionStore._read_entries(self.sidecar))
+
+
 class PendingExtractionStore:
     """Per-scope sidecar persisting pre-compaction snapshots across restarts."""
 
@@ -114,6 +129,10 @@ class PendingExtractionStore:
             return None
         return snapshot_id
 
+    def snapshot_ref(self, snapshot_id: str, *, agent_name: str | None, user_id: str | None) -> SnapshotRef:
+        sidecar, _ = self._sidecar(agent_name, user_id)
+        return SnapshotRef(sidecar, snapshot_id)
+
     def is_pending(self, snapshot_id: str, *, agent_name: str | None, user_id: str | None) -> bool:
         """Return True while ``snapshot_id`` still belongs to its scope sidecar.
 
@@ -124,7 +143,7 @@ class PendingExtractionStore:
         if not sidecar.exists():
             return False
         with self._lock, _process_file_lock(lock_path, self._lock_timeout()):
-            return any(entry["id"] == snapshot_id for entry in self._read_entries(sidecar))
+            return SnapshotRef(sidecar, snapshot_id).is_pending()
 
     def acknowledge(self, snapshot_id: str, *, agent_name: str | None, user_id: str | None) -> bool:
         """Remove a snapshot after its extraction succeeded."""

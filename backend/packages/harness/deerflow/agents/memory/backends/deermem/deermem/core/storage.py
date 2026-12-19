@@ -29,7 +29,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import yaml
 
@@ -59,8 +59,16 @@ MEMORY_CACHE_MAX_SCOPES = 256
 CORE_CATEGORIES = frozenset({"preference", "correction", "context", "goal", "behavior", "cognitive", "identity", "constraint", "decision", "other"})
 
 
+if TYPE_CHECKING:
+    from .pending_extractions import SnapshotRef
+
+
 class MemoryStorageError(RuntimeError):
     """Base error for persistent memory failures."""
+
+
+class SnapshotCancelled(MemoryStorageError):
+    """The pending extraction was cleared before its write."""
 
 
 class MemoryStorageCorruption(MemoryStorageError):
@@ -1909,6 +1917,7 @@ class FileMemoryStorage(MemoryStorage):
         agent_name: str | None = None,
         expected_manifest_revision: int | None = None,
         allow_manifest_rebase: bool = False,
+        snapshot_ref: SnapshotRef | None = None,
     ) -> dict[str, Any]:
         """Commit an incremental change set and return only the applied delta.
 
@@ -1957,6 +1966,10 @@ class FileMemoryStorage(MemoryStorage):
         for attempt in range(3):
             try:
                 with self._scope_lock(key), _process_file_lock(path.parent / ".memory.lock", float(getattr(self._config, "file_lock_timeout_seconds", 10))):
+                    # Cancellation takes this same .memory.lock. Check on every
+                    # attempt without holding a queue lock through index callbacks.
+                    if snapshot_ref is not None and not snapshot_ref.is_pending():
+                        raise SnapshotCancelled(snapshot_ref.snapshot_id)
                     self._recover_if_needed(path)
                     pre_revision = int((self._load_memory_file(path) or {}).get("revision") or 0)
                     memory_file, notifications = self._commit_changes_locked(

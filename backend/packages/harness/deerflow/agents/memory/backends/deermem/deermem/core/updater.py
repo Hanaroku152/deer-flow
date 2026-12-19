@@ -24,14 +24,17 @@ from .eviction import (
     select_facts_for_capacity,
 )
 from .message_processing import detect_signals, extract_message_text
+from .pending_extractions import SnapshotRef
 from .prompt import (
     format_conversation_for_update,
     load_prompt,
     load_prompt_messages,
 )
 from .storage import (
+    FileMemoryStorage,
     MemoryManifestRevisionConflict,
     MemoryStorage,
+    SnapshotCancelled,
     create_empty_memory,
     normalize_memory_data,
     utc_now_iso_z,
@@ -1555,10 +1558,18 @@ class MemoryUpdater:
         agent_name: str | None,
         user_id: str | None = None,
         *,
+        snapshot_ref: SnapshotRef | None = None,
         metrics: dict[str, Any] | None = None,
         signals: frozenset[str] = frozenset(),
     ) -> bool:
         """Parse the model response, apply updates, and persist memory."""
+        commit_options = {}
+        if snapshot_ref is not None:
+            if type(self._storage).apply_changes is FileMemoryStorage.apply_changes:
+                commit_options["snapshot_ref"] = snapshot_ref
+            elif not snapshot_ref.is_pending():
+                # Third-party stores do not share the file commit lock.
+                return False
         update_data = _parse_memory_update_response(response_content)
         if metrics is not None:
             extracted = update_data.get("newFacts", [])
@@ -1602,6 +1613,7 @@ class MemoryUpdater:
                 try:
                     self._storage.apply_changes(
                         change_set,
+                        **commit_options,
                         agent_name=agent_name,
                         user_id=user_id,
                         expected_manifest_revision=int(current_memory.get("revision") or 0),
@@ -1614,6 +1626,8 @@ class MemoryUpdater:
                             user_id=user_id,
                         )
                     return True
+                except SnapshotCancelled:
+                    return False
                 except MemoryManifestRevisionConflict:
                     if attempt == 2:
                         raise
@@ -1692,6 +1706,7 @@ class MemoryUpdater:
         *,
         bypass_watermark: bool = False,
         judge: bool = True,
+        snapshot_ref: SnapshotRef | None = None,
     ) -> bool:
         """Pure-sync memory update; bind ``trace_id`` into the request-trace
         ContextVar for the worker thread, then delegate to the impl.
@@ -1716,6 +1731,7 @@ class MemoryUpdater:
                     trace_id=trace_id,
                     bypass_watermark=bypass_watermark,
                     judge=judge,
+                    snapshot_ref=snapshot_ref,
                 )
         return self._do_update_memory_sync_impl(
             messages=messages,
@@ -1726,6 +1742,7 @@ class MemoryUpdater:
             trace_id=trace_id,
             bypass_watermark=bypass_watermark,
             judge=judge,
+            snapshot_ref=snapshot_ref,
         )
 
     def _watermark_get(self, key: tuple[str | None, str | None, str | None]) -> tuple[str, ...] | None:
@@ -1850,6 +1867,7 @@ class MemoryUpdater:
         *,
         bypass_watermark: bool = False,
         judge: bool = True,
+        snapshot_ref: SnapshotRef | None = None,
     ) -> bool:
         """Pure-sync memory update using ``model.invoke()``.
 
@@ -2009,6 +2027,7 @@ class MemoryUpdater:
                 model_name=model_name,
             )
             success = self._finalize_update(
+                snapshot_ref=snapshot_ref,
                 current_memory=current_memory,
                 response_content=response.content,
                 thread_id=thread_id,
@@ -2107,6 +2126,7 @@ class MemoryUpdater:
         *,
         bypass_watermark: bool = False,
         judge: bool = True,
+        snapshot_ref: SnapshotRef | None = None,
     ) -> bool:
         """Synchronously update memory using the sync LLM path.
 
@@ -2154,6 +2174,7 @@ class MemoryUpdater:
                     trace_id=trace_id,
                     bypass_watermark=bypass_watermark,
                     judge=judge,
+                    snapshot_ref=snapshot_ref,
                 )
                 return future.result()
             except Exception:
@@ -2169,6 +2190,7 @@ class MemoryUpdater:
             trace_id=trace_id,
             bypass_watermark=bypass_watermark,
             judge=judge,
+            snapshot_ref=snapshot_ref,
         )
 
     def _apply_updates(
